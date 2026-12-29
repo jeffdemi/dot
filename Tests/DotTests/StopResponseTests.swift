@@ -44,6 +44,7 @@ final class StopResponseTests: XCTestCase {
         case live
         case tail
         case fallback
+        case draft
     }
 
     private struct Event: Equatable {
@@ -69,6 +70,10 @@ final class StopResponseTests: XCTestCase {
         var terminated = false
         var ownsCard = true
         var live: Task<Void, Never>?
+        /// The streamed draft the handoff offers, or `nil` for a take that was
+        /// not streamed.
+        var draftText: String?
+        var draftRequests = 0
         /// The take an already-drained handoff performs, set by `makeHandoff`.
         private var recording = Recorder.Recording(samples: [], duration: 0, peakDBFS: -.infinity)
         let calibrationGate = Gate()
@@ -161,6 +166,7 @@ final class StopResponseTests: XCTestCase {
                     case .live: recorded = .live
                     case .tail: recorded = .tail
                     case .fallback: recorded = .fallback
+                    case .draft: recorded = .draft
                     }
                     deliveries.append((text: text, source: recorded))
                 },
@@ -173,6 +179,12 @@ final class StopResponseTests: XCTestCase {
                     guard let self else { return }
                     record("fail")
                     deletions.append("fail")
+                },
+                draft: draftText.map { text in
+                    { [weak self] in
+                        self?.draftRequests += 1
+                        return text
+                    }
                 }
             )
         }
@@ -636,6 +648,60 @@ final class StopResponseTests: XCTestCase {
         XCTAssertEqual(host.deliveries[0].text, "kept words")
         XCTAssertEqual(host.deliveries[0].source, .fallback)
         XCTAssertTrue(host.deletions.isEmpty)
+    }
+
+    /// A streamed take whose final fails is delivered as its draft.
+    func testAFailedFinalDeliversTheStreamedDraft() async {
+        let host = await runStreamedTake(draft: "draft words", finalError: NSError(domain: "StopResponseTests", code: 9))
+        XCTAssertEqual(host.deliveries.count, 1)
+        XCTAssertEqual(host.deliveries.first?.text, "draft words")
+        XCTAssertEqual(host.deliveries.first?.source, .draft)
+        XCTAssertTrue(host.deletions.isEmpty)
+    }
+
+    /// A final that succeeds is delivered and never waits for the draft.
+    func testASuccessfulFinalReplacesTheDraft() async {
+        let host = await runStreamedTake(draft: "draft words", finalError: nil)
+        XCTAssertEqual(host.deliveries.count, 1)
+        XCTAssertEqual(host.deliveries.first?.text, "final words")
+        XCTAssertEqual(host.deliveries.first?.source, .tail)
+        XCTAssertEqual(host.draftRequests, 0)
+    }
+
+    /// A failed final with an empty draft is still a failure.
+    func testAFailedFinalWithAnEmptyDraftFails() async {
+        let host = await runStreamedTake(draft: "  ", finalError: NSError(domain: "StopResponseTests", code: 10))
+        XCTAssertTrue(host.deliveries.isEmpty)
+        XCTAssertEqual(host.deletions, ["fail"])
+        XCTAssertEqual(host.draftRequests, 1)
+    }
+
+    /// Runs a streamed take: an empty ledger, so the stop sends the whole take
+    /// as the final, and a draft standing by.
+    private func runStreamedTake(draft: String, finalError: Error?) async -> Host {
+        _ = NSApplication.shared
+        let hud = HUD(offscreen: true)
+        defer { hud.hide() }
+        let host = Host()
+        defer { host.releaseAll() }
+        host.providerError = finalError
+        host.draftText = draft
+        let samples = speech(seconds: 1)
+        let handoff = host.makeHandoff(
+            hud: hud,
+            recording: Recorder.Recording(samples: samples, duration: 1, peakDBFS: -6),
+            ledger: TranscriptLedger(commitSeconds: 30),
+            deviceUID: nil,
+            book: [:],
+            providerText: "final words"
+        )
+        let task = host.perform(handoff)
+        guard await waitForEntry("Final transcription", task: task, host: host, until: { host.providerCalls > 0 }) else {
+            return host
+        }
+        host.providerGate.open()
+        await awaitFinish(task)
+        return host
     }
 
     func testConcurrentCalibrationLearningMatchesDirectComposition() async {
