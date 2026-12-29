@@ -133,6 +133,8 @@ $FONT_ENTRY
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Dot records your microphone so it can turn your speech into text.</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Dot pauses Spotify or a playing video while you dictate, and plays it again when you stop.</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>

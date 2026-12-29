@@ -14,5 +14,12 @@
 	-->
 	<key>com.apple.security.device.audio-input</key>
 	<true/>
+	<!--
+	  Pausing music during a take asks Spotify and Chrome over Apple
+	  Events whether they are playing. The hardened runtime refuses Apple
+	  Events from a process that does not declare this.
+	-->
+	<key>com.apple.security.automation.apple-events</key>
+	<true/>
 </dict>
 </plist>
