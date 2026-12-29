@@ -101,6 +101,15 @@ enum Paste {
         return true
     }
 
+    /// Presses Return in the frontmost application, to send what was pasted.
+    static func pressReturn() {
+        guard accessibilityGranted,
+              let source = CGEventSource(stateID: .combinedSessionState) else { return }
+        for down in [true, false] {
+            CGEvent(keyboardEventSource: source, virtualKey: 36, keyDown: down)?.post(tap: .cghidEventTap)
+        }
+    }
+
     /// Sends a ⌘V to the frontmost application without blocking the calling thread,
     /// guaranteeing key-up even if the task is cancelled during the key hold.
     @discardableResult
