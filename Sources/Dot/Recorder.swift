@@ -2767,6 +2767,10 @@ final class Recorder {
         take: Int
     ) {
         guard state == .recording, take == startGeneration else { return }
+        Log.shared.info("recorder.route.changed", [
+            "outcome": .string(String(describing: outcome)),
+            "device": deviceUID.map(LogValue.string) ?? .null,
+        ])
         switch outcome {
         case .rejected:
             armRecoveryDeadline(take: take)
@@ -3043,6 +3047,7 @@ final class Recorder {
     /// published is run as soon as it is.
     private func noteConfigurationChange(for generation: Int) {
         guard generation == startGeneration else { return }
+        Log.shared.info("recorder.route.notified", ["state": .string(String(describing: state))])
         if state == .recording {
             checkForFormatChange()
         } else if state == .starting {
