@@ -349,7 +349,7 @@ struct HUDView: View {
     // MARK: - Recording
 
     private func recording(elapsed: String) -> some View {
-        let showsLiveText = !model.liveText.isEmpty
+        let showsLiveText = HUDState.recordingOpensLive || !model.liveText.isEmpty
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 0) {
                 FrameLiveDot(source: frameSource, material: model.material, reduceMotion: reduceMotion)

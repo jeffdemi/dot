@@ -175,7 +175,9 @@ final class HUDModel: ObservableObject {
         guard case .recording = mode else { return }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         liveText = trimmed
-        cardSize = trimmed.isEmpty ? HUDState.recordingCard.size : HUDState.liveCard.size
+        cardSize = trimmed.isEmpty && !HUDState.recordingOpensLive
+            ? HUDState.recordingCard.size
+            : HUDState.liveCard.size
     }
 
     /// Drops the live partial when the recording ends.

@@ -700,7 +700,10 @@ final class HUD {
         if case .recording(let elapsed) = mode, frameModel.elapsedLabel != elapsed {
             frameModel.elapsedLabel = elapsed
         }
-        setMode(mode, size: HUDState.recordingCard.size)
+        setMode(
+            mode,
+            size: HUDState.recordingOpensLive ? HUDState.liveCard.size : HUDState.recordingCard.size
+        )
         present()
         engageVisualizerPresenter()
     }
@@ -2364,7 +2367,9 @@ final class HUD {
         switch model.mode {
         case .recording:
             items = HUDAction.available([.stop, .cancel], in: actions)
-            headerH = model.liveText.isEmpty ? card.height : HUDState.headerHeight
+            headerH = model.liveText.isEmpty && !HUDState.recordingOpensLive
+                ? card.height
+                : HUDState.headerHeight
         case .working:
             items = HUDAction.available([.cancel], in: actions)
             headerH = card.height

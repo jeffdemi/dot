@@ -109,6 +109,10 @@ public enum HUDState {
         HUDCardSpec(width: recordingWidth, height: recordingHeight)
     }
 
+    /// Whether a recording opens straight at the live card, with its text
+    /// area waiting, instead of growing into it when the first words arrive.
+    public static let recordingOpensLive = true
+
     /// The card of the recording state once a live partial has arrived.
     public static var liveCard: HUDCardSpec {
         HUDCardSpec(width: liveWidth, height: liveHeight)
