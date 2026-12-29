@@ -21,6 +21,10 @@ public enum RecordTrigger: Sendable, Equatable {
     case keyboard
     /// The assigned mouse button was pressed.
     case mouse
+    /// The lone modifier that toggles a take (see ``ModifierKeyGestures``).
+    case toggleKey
+    /// The lone modifier that records while held.
+    case holdKey
 }
 
 /// What an edge of the record key asks the app to do.
@@ -105,7 +109,11 @@ public enum RecordKeyInteraction {
         configuredMode: RecordingMode,
         phase: RecordingPhase
     ) -> RecordingAction {
-        let mode: RecordingMode = (trigger == .mouse) ? .hold : configuredMode
+        let mode: RecordingMode = switch trigger {
+        case .mouse, .holdKey: .hold
+        case .toggleKey: .toggle
+        case .keyboard: configuredMode
+        }
         return action(for: gesture, mode: mode, phase: phase)
     }
 }
