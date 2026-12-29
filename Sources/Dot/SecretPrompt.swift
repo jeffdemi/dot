@@ -7,7 +7,7 @@ import DotCore
 /// Keychain: it is never written into the configuration file, never logged
 /// and never put on a command line.
 @MainActor
-final class SecretPrompt {
+final class SecretPrompt: NSObject, NSWindowDelegate {
     /// Called with the secret, or `nil` when the user cancelled.
     var completion: ((String?) -> Void)?
 
@@ -23,7 +23,7 @@ final class SecretPrompt {
     /// Opens the window.
     func begin() {
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 420, height: 148),
+            contentRect: NSRect(x: 0, y: 0, width: 420, height: 184),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -49,8 +49,19 @@ final class SecretPrompt {
         field.alignment = .left
         field.font = DotType.nsFont(13, .medium)
         field.placeholderString = "API key"
+        // Return in the field saves the key.
+        field.target = self
+        field.action = #selector(save)
 
-        let stack = NSStackView(views: [caption, hint, field])
+        let cancelButton = NSButton(title: "Cancel", target: self, action: #selector(cancelPressed))
+        cancelButton.keyEquivalent = "\u{1b}"
+        let saveButton = NSButton(title: "Save", target: self, action: #selector(save))
+        saveButton.keyEquivalent = "\r"
+        let buttons = NSStackView(views: [cancelButton, saveButton])
+        buttons.orientation = .horizontal
+        buttons.spacing = 8
+
+        let stack = NSStackView(views: [caption, hint, field, buttons])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 10
@@ -69,20 +80,48 @@ final class SecretPrompt {
         ])
 
         self.window = window
+        window.delegate = self
+        // Dot is a menu bar app with no Dock icon: without activating it, the
+        // window opens behind whatever app is in front and never takes keys.
+        NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(field)
     }
 
-    /// Closes the window.
+    /// Closes the window without answering.
     func cancel() {
+        let window = self.window
+        self.window = nil
+        window?.delegate = nil
         window?.close()
-        window = nil
     }
 
-    /// Reads the field and closes the window.
+    /// Reads the field, closes the window and answers with the secret.
     func submit() {
         let secret = field.stringValue
         cancel()
-        completion?(secret.isEmpty ? nil : secret)
+        finish(secret.isEmpty ? nil : secret)
+    }
+
+    @objc private func save() {
+        submit()
+    }
+
+    @objc private func cancelPressed() {
+        cancel()
+        finish(nil)
+    }
+
+    /// The close button answers like Cancel.
+    func windowWillClose(_ notification: Notification) {
+        window = nil
+        finish(nil)
+    }
+
+    /// Answers once, whichever way the window ends.
+    private func finish(_ secret: String?) {
+        let completion = self.completion
+        self.completion = nil
+        completion?(secret)
     }
 }

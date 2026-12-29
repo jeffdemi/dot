@@ -344,6 +344,12 @@ public enum CredentialEndpointBinding {
         guard let required = EndpointOriginSet(urls: endpoints) else { return .notChecked }
         guard let key = credentials.resolvedKey(for: providerID), !key.isEmpty else { return .notChecked }
 
+        // A key from the key file goes to the service's own addresses without
+        // touching the Keychain, where bindings live.
+        if FileKeys.key(for: providerID) == key, required == defaultOrigins(for: providerID) {
+            return .allowed(key)
+        }
+
         let stored: String?
         do {
             stored = try bundle.endpointOrigin(for: providerID)

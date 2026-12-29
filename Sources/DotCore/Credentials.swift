@@ -994,7 +994,8 @@ public enum CredentialStore {
 
     /// Reads a key from the bundle, first use only.
     public static func read(providerID: String) throws -> String? {
-        try bundle.key(for: providerID)
+        if let key = FileKeys.key(for: providerID) { return key }
+        return try bundle.key(for: providerID)
     }
 
     /// Writes a key into the bundle, off the main actor.
@@ -1078,12 +1079,14 @@ public enum CredentialStore {
 
     /// Whether a provider has a key, answered without decrypting one.
     public static func hasKey(for providerID: String) -> Bool {
-        bundle.hasKey(for: providerID)
+        FileKeys.key(for: providerID) != nil || bundle.hasKey(for: providerID)
     }
 
     /// Which of `providerIDs` have a key, answered in one batch without decrypting.
     public static func hasKeys(for providerIDs: [String]) -> Set<String> {
-        bundle.hasKeys(for: providerIDs)
+        let fileKeys = FileKeys.all()
+        let inFile = Set(providerIDs.filter { fileKeys[$0] != nil })
+        return inFile.union(bundle.hasKeys(for: providerIDs.filter { !inFile.contains($0) }))
     }
 
     /// The provider ids listed in the one item's attributes, without decrypting it.

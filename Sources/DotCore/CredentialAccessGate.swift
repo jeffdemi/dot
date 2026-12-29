@@ -57,6 +57,8 @@ public struct CredentialAccessGate: Sendable {
         recordedSignature: String?,
         lastReadFailed: Bool? = nil
     ) -> CredentialAccessDecision {
+        // A key in the key file is read without the Keychain: nothing to explain.
+        if FileKeys.key(for: providerID) != nil { return .readSilently }
         var resolved: Set<String> = []
         for id in storedProviderIDs where cache.isResolved(id) { resolved.insert(id) }
         return decide(CredentialAccessInputs(

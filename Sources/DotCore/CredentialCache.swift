@@ -583,7 +583,7 @@ public final class CredentialCache: @unchecked Sendable {
                 let outcome: Outcome
                 let failure: CredentialAccessFailure?
                 do {
-                    if let key = try bundle.key(for: providerID), !key.isEmpty {
+                    if let key = try FileKeys.key(for: providerID) ?? bundle.key(for: providerID), !key.isEmpty {
                         if let signature = recorder?.signature() { recorder?.record(signature) }
                         outcome = .key(key)
                         failure = nil
