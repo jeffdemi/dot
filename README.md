@@ -17,6 +17,7 @@
 </p>
 
 <p align="center">
+  <a href="#this-fork">This fork</a> •
   <a href="#install">Install</a> •
   <a href="#quick-start">Quick start</a> •
   <a href="#features">Features</a> •
@@ -31,6 +32,45 @@
 ---
 
 Dot is a menu bar app with no Dock icon. Press **⌥⌘D**, speak, and press it again: Dot stops the recording, transcribes it, and puts the text at the cursor in the app you were using. Apple's on-device engine needs no key and no network. Cloud engines use an API key you supply.
+
+> **This is a fork** of [anandlo/dot](https://github.com/anandlo/dot), tuned for one person's setup. What it adds, and how to build it, is in [This fork](#this-fork) below; the rest of this README describes Dot itself.
+
+## This fork
+
+What it adds to Dot:
+
+- **Live ElevenLabs draft.** While you speak, Scribe Realtime streams the words into the card; when you stop, a batch Scribe request writes the final text, and the draft is pasted if that request fails.
+- **Modifier keys.** A tap of **right ⌘** starts and stops dictation; holding **right ⌥** records until you let go. A key pressed with either one still works as a normal shortcut. These replace the ⌥⌘D hotkey.
+- **Macro pad keys F18, F19 and F20.**
+  - **F18** starts and stops dictation. When the Claude desktop app is in front, it starts and stops Claude's own dictation (⌘D) instead.
+  - **F19 and F20** jump to the previous and next Claude session, opening Claude first if needed.
+  - **During dictation, F19 or F20** stops, pastes and presses Return, in Dot or in Claude's own dictation.
+- **Media pause.** Spotify, and a playing video or audio element in Chrome, pause while you dictate and play again afterwards. Chrome needs **View → Developer → Allow JavaScript from Apple Events**.
+- **API key in a file.** Put your key in `~/.config/dictation/keys.json` (`{"elevenlabs": "sk_..."}`, then `chmod 600`) and rebuilds never ask for it again. Pasting it in Dot's settings works too.
+- **Quieter Dot.** Nothing shows at launch, the card opens at full size, and Dot turns Launch at Login on the first time it runs. Switching it off in Settings stays off.
+
+The keys and the media pause are fixed in the code for now (`AppDelegate.modifierToggleKeyCode`, `modifierHoldKeyCode`, `padKey`); there is no setting for them yet.
+
+### Build it
+
+You need a Mac on macOS 14 or later, Xcode 16 or later, and an [ElevenLabs](https://elevenlabs.io) API key.
+
+```sh
+git clone https://github.com/lukedemi/dot.git
+cd dot
+./scripts/fetch-fonts.sh        # the typeface; optional, the system font is used without it
+./scripts/signing-identity.sh   # once: keeps permissions across rebuilds
+./scripts/build.sh
+open build/Dot.app
+```
+
+Then:
+
+1. Allow **Microphone** and **Accessibility** when Dot asks.
+2. Pick **ElevenLabs** as the provider and paste your key, or put it in `keys.json` as above.
+3. Allow Dot to control Spotify and Chrome when macOS asks, if you want media pause.
+
+To update, run `git pull` and `./scripts/build.sh`, then quit Dot and open `build/Dot.app` again.
 
 ## Install
 

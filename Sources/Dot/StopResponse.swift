@@ -43,6 +43,8 @@ enum StopDeliverySource {
     case live
     case tail
     case fallback
+    /// The final transcription failed and the streamed draft was delivered.
+    case draft
 }
 
 /// Everything the one stop orchestration needs from its host.
@@ -87,6 +89,11 @@ struct StopHandoff {
     let deliver: (String, StopDeliverySource, Int) -> Void
     let abandon: () -> Void
     let fail: (Error) -> Void
+    /// The streamed draft of the take, when one was streamed.
+    ///
+    /// It is awaited only if the final transcription fails: a final that
+    /// succeeds never waits for the stream to flush.
+    var draft: (() async -> String)? = nil
 }
 
 /// The small, injectable part of a stop that decides when the card may move on.
@@ -211,6 +218,7 @@ enum StopResponse {
         recording: Recorder.Recording
     ) async {
         let samples = recording.sampleCount
+        TakeDiagnostics.record(recording.samples)
         // The device the take's calibration belongs to. A take that ran on two
         // devices has no single microphone to teach.
         let deviceUID = AppDelegate.calibrationTarget(for: recording)
@@ -317,9 +325,20 @@ enum StopResponse {
                 let fallback = handoff.ledger.displayText
                 if !fallback.isEmpty {
                     handoff.deliver(fallback, .fallback, samples)
-                } else {
-                    handoff.fail(error)
+                    return
                 }
+                if let draft = await handoff.draft?() {
+                    guard mayContinue(handoff) else {
+                        drop(handoff)
+                        return
+                    }
+                    let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty {
+                        handoff.deliver(trimmed, .draft, samples)
+                        return
+                    }
+                }
+                handoff.fail(error)
             }
         }
     }

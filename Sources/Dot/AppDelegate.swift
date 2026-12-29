@@ -259,6 +259,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var applePreviewResultCount = 0
     private var applePreviewFirstTextLogged = false
     private var applePreviewEnded = false
+    /// The Scribe Realtime stream of the take, while it runs.
+    private var scribeSession: ScribeRealtimeSession?
+    /// Rises with every stream started or ended, so a text from an old stream
+    /// never reaches the card.
+    private var scribeToken: UInt64 = 0
+    private var scribeLastSequence = 0
+    private var scribeTextCount = 0
+    private var scribeStartedAt: CFTimeInterval = 0
     #if DEBUG
     /// The engine an AppDelegate-level test supplies instead of SpeechAnalyzer.
     private var applePreviewEngineFactory: (@Sendable () -> any AppleLiveSpeechEngine)?
@@ -312,6 +320,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var startedFromHotkey = false
     /// Whether the recording was asked for by the mouse button.
     private var startedFromMouse = false
+    /// Whether the recording was asked for by the hold modifier.
+    private var startedFromHoldKey = false
+    /// The trigger whose press started the current take.
+    private var takeTrigger: RecordTrigger?
+    /// The lone modifier keys that record: one toggles, one is held.
+    private let modifierTrigger = ModifierKeyTrigger()
+    /// Pauses what is playing while a take records.
+    private let media = MediaPause()
+    /// Whether the take being stopped should press Return once its words are
+    /// pasted: the pad's send button stopped it.
+    private var submitAfterPaste = false
+    /// Whether the pad started Claude's own dictation and has not stopped it.
+    /// Dot cannot see Claude's dictation, so this is its best guess, used to
+    /// pause the music around it.
+    private var claudeDictating = false
     /// The mouse button trigger that consumes the assigned button's events.
     private let mouseTrigger = MouseButtonTrigger()
     /// The mouse button the tap is currently built for, so a change restarts it.
@@ -439,7 +462,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case working
     }
 
-    private(set) var state: State = .idle
+    private(set) var state: State = .idle {
+        didSet {
+            guard oldValue != state, Self.claimsGlobalInput() else { return }
+            if state == .recording {
+                media.pauseIfPlaying()
+            } else if oldValue == .recording {
+                media.resume()
+            }
+        }
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // The typeface first: every window built after this resolves its fonts,
@@ -571,6 +603,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         mouseTrigger.onRelease = { [weak self] in
             self?.recordReleased(from: .mouse)
         }
+        modifierTrigger.onGesture = { [weak self] gesture in
+            self?.modifierGesture(gesture)
+        }
+        modifierTrigger.onPadKey = { [weak self] code in
+            self?.padKey(code)
+        }
         keyWatcher.onBlocked = { [weak self] in
             self?.hotkeyBlocked()
         }
@@ -586,9 +624,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // The watcher reads the keyboard state from the start: it is the only
         // way to see the release of the key, and the only way to say that
         // secure input swallowed the press.
-        keyWatcher.watch(keyCode: config.hotkey.keyCode)
+        watchRecordKey()
         registerHotkeys()
         applyMouseTrigger()
+        applyModifierTrigger()
+        Self.enableLaunchAtLoginOnce()
         #if DEBUG
         installTestTrigger()
         #endif
@@ -638,12 +678,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         saveConfiguration()
         endAppleLivePreview(reason: "quit")
+        endScribeStream(reason: "quit")
         stopLiveTranscription()
         transcriptionTask?.cancel()
         cancelPendingDelivery()
         recorder.cancel()
         keyWatcher.stop()
         mouseTrigger.stop()
+        modifierTrigger.stop()
         cancelWatcher.stop()
         hotkeys?.uninstall()
         welcomeController.close()
@@ -1129,6 +1171,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // stop's task the only writer of a transcript, and neither may publish
         // over the card once the gate is closed.
         endAppleLivePreview(reason: "quit")
+        endScribeStream(reason: "quit")
         stopLiveTranscription()
         transcriptionTask?.cancel()
         cancelPendingDelivery()
@@ -1289,10 +1332,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func showLaunchIsland() {
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(500))
+            // Nothing is shown at launch: Dot waits in the menu bar. The warm-up
+            // the launch card used to start when it closed starts here instead.
             guard let self, self.state == .idle else { return }
-            self.refreshReadyCard()
-            self.hud.showReady(shortcut: self.config.hotkey.label)
-            self.launchCardShown = true
+            self.scheduleFirstUseWarmUp()
         }
     }
 
@@ -1643,6 +1686,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Log.shared.info("mouse.pressed", [
                 "button": .string(config.mouseTriggerButton.rawValue),
             ])
+        case .toggleKey, .holdKey:
+            Log.shared.info("modifier.pressed", ["role": .string(trigger == .toggleKey ? "toggle" : "hold")])
         }
         switch RecordKeyInteraction.action(
             for: .press,
@@ -1659,10 +1704,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 Log.shared.info("credential.endpoint.busy", ["provider": .string(config.provider)])
                 return
             }
-            if trigger == .keyboard {
+            takeTrigger = trigger
+            switch trigger {
+            case .keyboard:
                 startRecording(fromHotkey: true)
-            } else {
+            case .mouse:
                 startedFromMouse = true
+                startRecording(fromHotkey: false)
+            case .holdKey:
+                startedFromHoldKey = true
+                startRecording(fromHotkey: false)
+            case .toggleKey:
                 startRecording(fromHotkey: false)
             }
         case .stop:
@@ -1931,8 +1983,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             startedFromMouse = false
             return
         }
+        if startedFromHoldKey, !modifierTrigger.isHoldActive {
+            Log.shared.info("recording.skipped", ["reason": .string("the hold key was released")])
+            startedFromHoldKey = false
+            return
+        }
         startedFromHotkey = false
         startedFromMouse = false
+        startedFromHoldKey = false
+        submitAfterPaste = false
         endFirstUseWarmUpForTake()
         // A take that actually starts clears the previous rewrite layer. A
         // press that ended early leaves the visible transcript and its edit
@@ -2029,7 +2088,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         state = .recording
         hud.showRecording(elapsed: "0:00")
         startLiveTranscription()
-        keyWatcher.watch(keyCode: config.hotkey.keyCode)
+        watchRecordKey()
         refreshMenuGlyph()
         Log.shared.info("recording.started", [
             "purpose": .string("dictation"),
@@ -2060,6 +2119,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard !quitPending else { return }
         guard state == .recording else { return }
         endAppleLivePreview(reason: "stop")
+        // A streamed take keeps its draft: the stream flushes behind the stop
+        // and its text is pasted only if the final transcription fails.
+        let draftTask = finishScribeStream()
         // The take is claimed before anything suspends. A route reconciliation
         // that is already on the audio queue holds it for as long as the device
         // takes to restart, and the card must not stay on recording for that:
@@ -2136,7 +2198,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // setting that changes while the tail is prepared cannot make
                 // the two disagree.
                 let floor = self.silenceFloorDBFS
-                let segmentSeconds = self.maxSegmentSeconds(self.provider)
+                // A streamed take's final goes up as one request, so the model
+                // hears every sentence with its context instead of cut at 30 s.
+                let segmentSeconds = draftTask == nil
+                    ? self.maxSegmentSeconds(self.provider)
+                    : Live.finalSegmentSeconds
                 // The copy of the tail, its trim and its segment count all
                 // scale with the length of the take. They run off the main
                 // actor so a long stop leaves the card, the menu and the paste
@@ -2190,11 +2256,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     Log.shared.info("transcription.tail.fallbackToPrefix", [
                         "characters": .int(text.count),
                     ])
+                case .draft:
+                    Log.shared.warn("transcription.final.failed.usedDraft", [
+                        "characters": .int(text.count),
+                    ])
                 }
                 self.handleTranscript(text)
             },
             abandon: { [weak self] in self?.abandonTranscription() },
-            fail: { [weak self] error in self?.handleFailure(error) }
+            fail: { [weak self] error in self?.handleFailure(error) },
+            draft: draftTask.map { task in { await task.value } }
         ), claim: claim)
     }
 
@@ -2211,6 +2282,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard state == .recording else { return }
         cancelWatcher.stop()
         endAppleLivePreview(reason: "cancel")
+        endScribeStream(reason: "cancel")
         stopLiveTranscription()
         cancelPendingDelivery()
         ledger = nil
@@ -2323,6 +2395,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         /// kilobytes of markup on one line of a file a person has to read. The
         /// head of the message carries the diagnosis; the rest does not.
         static let errorCharacters = 160
+        /// The longest request a streamed take's final may be, in seconds.
+        ///
+        /// ElevenLabs' batch endpoint takes up to 15 hours in one request; a
+        /// dictation is minutes. Fifteen minutes keeps one upload of 16 kHz
+        /// PCM under 30 MB and well inside the request's timeout.
+        static let finalSegmentSeconds = 15 * 60
     }
 
     /// Starts transcribing the recording while the user is still speaking.
@@ -2348,6 +2426,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// every await, so a late partial never reaches the card.
     private func startLiveTranscription() {
         endAppleLivePreview(reason: "restart")
+        endScribeStream(reason: "restart")
         stopLiveTranscription()
         guard let provider else {
             ledger = TranscriptLedger(commitSeconds: maxSegmentSeconds(nil))
@@ -2358,6 +2437,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if #available(macOS 26.0, *) {
                 startAppleLivePreview(provider: provider)
             }
+            return
+        }
+        // ElevenLabs streams the preview word by word over Scribe Realtime. The
+        // ledger stays empty, as it does for Apple Speech, so the stop sends the
+        // whole take to the batch model and the stream never becomes the
+        // delivered text.
+        if let elevenLabs = provider as? ElevenLabsProvider,
+           let key = elevenLabs.apiKey?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !key.isEmpty {
+            ledger = TranscriptLedger(commitSeconds: maxSegmentSeconds(provider))
+            startScribeStream(provider: elevenLabs, key: key)
             return
         }
         let commitSeconds = min(Live.maximumCommitSeconds, maxSegmentSeconds(provider))
@@ -2613,6 +2703,106 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// Streams the take to Scribe Realtime and shows its words on the card.
+    private func startScribeStream(provider: ElevenLabsProvider, key: String) {
+        guard let store = recorder.takeStore else {
+            Log.shared.info("live.scribe.ended", ["reason": .string("setup"), "texts": .int(0)])
+            return
+        }
+        scribeToken &+= 1
+        let token = scribeToken
+        scribeLastSequence = 0
+        scribeTextCount = 0
+        scribeStartedAt = CACurrentMediaTime()
+        let url = ScribeRealtime.url(
+            endpoint: ScribeRealtime.endpoint(forBatchBaseURL: provider.baseURL),
+            model: ScribeRealtime.defaultModel,
+            language: config.settings(for: provider.id).language
+        )
+        let session = ScribeRealtimeSession(
+            url: url,
+            apiKey: key,
+            source: store,
+            onText: { [weak self] sequence, text in
+                Task { @MainActor [weak self] in
+                    self?.showScribeText(text, sequence: sequence, token: token)
+                }
+            },
+            onEnd: { [weak self] end in
+                Task { @MainActor [weak self] in
+                    self?.scribeStreamEnded(end, token: token)
+                }
+            }
+        )
+        scribeSession = session
+        Log.shared.info("live.scribe.started", [
+            "model": .string(ScribeRealtime.defaultModel),
+            "host": .string(url.host ?? ""),
+        ])
+        Task { await session.start() }
+    }
+
+    private func showScribeText(_ text: String, sequence: Int, token: UInt64) {
+        guard token == scribeToken, scribeSession != nil,
+              state == .recording, !quitPending,
+              sequence > scribeLastSequence
+        else { return }
+        scribeLastSequence = sequence
+        scribeTextCount += 1
+        if scribeTextCount == 1 {
+            Log.shared.info("live.scribe.first_text", [
+                "ms": .int(Int(((CACurrentMediaTime() - scribeStartedAt) * 1000).rounded())),
+            ])
+        }
+        hud.showLiveText(WordReplacement.apply(config.wordReplacements, to: text))
+    }
+
+    /// The stream ended on its own. The card keeps the words it has; the stop
+    /// still transcribes the whole take.
+    private func scribeStreamEnded(_ end: ScribeRealtimeSession.End, token: UInt64) {
+        guard token == scribeToken, scribeSession != nil else { return }
+        scribeToken &+= 1
+        scribeSession = nil
+        Log.shared.warn("live.scribe.failed", [
+            "error": .string(String(end.description.prefix(Live.errorCharacters))),
+            "texts": .int(scribeTextCount),
+        ])
+    }
+
+    /// Hands the running stream over to a flush and returns its draft.
+    ///
+    /// The card stops listening to the stream here; the flush only decides the
+    /// text a failed final falls back to.
+    private func finishScribeStream() -> Task<String, Never>? {
+        guard let session = scribeSession else { return nil }
+        scribeToken &+= 1
+        scribeSession = nil
+        let texts = scribeTextCount
+        return Task { @MainActor in
+            let startedAt = CACurrentMediaTime()
+            let draft = await session.finish()
+            Log.shared.info("live.scribe.ended", [
+                "reason": .string("stop"),
+                "texts": .int(texts),
+                "flush_ms": .int(Int(((CACurrentMediaTime() - startedAt) * 1000).rounded())),
+                "draft_characters": .int(draft.count),
+            ])
+            return draft
+        }
+    }
+
+    /// Closes the stream, if one runs. Safe to call when there is none.
+    private func endScribeStream(reason: String) {
+        guard let session = scribeSession else { return }
+        scribeToken &+= 1
+        scribeSession = nil
+        Task.detached(priority: .utility) { await session.cancel() }
+        Log.shared.info("live.scribe.ended", [
+            "reason": .string(reason),
+            "texts": .int(scribeTextCount),
+        ])
+    }
+
     /// Stops the live loop. Safe to call when there is none.
     private func stopLiveTranscription() {
         liveTask?.cancel()
@@ -2767,6 +2957,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard state == .recording else { return }
         rewrite.reset()
         endAppleLivePreview(reason: "failure")
+        endScribeStream(reason: "failure")
         // Keep the live task instead of dropping it. Its request was
         // cancelled, not completed, and recovery has to wait for it to settle
         // before the tail is sent; two uploads on the same take must not
@@ -3010,6 +3201,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let atPress = frontmostAtPress
         let frontmostName = frontmostNameAtPress
         let configSnapshot = config
+        let submits = submitAfterPaste
+        submitAfterPaste = false
         let elapsedText = HUDClock.takeLength(recordingElapsed)
         let shouldCapture = rewrite.offersRewrite(
             for: transcript,
@@ -3056,7 +3249,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.rewriteAnchor = dispatched.anchor
             switch decision {
             case .paste:
-                break
+                if submits {
+                    // Give the app a moment to take the ⌘V before Return.
+                    try? await Task.sleep(for: .milliseconds(150))
+                    Paste.pressReturn()
+                    Log.shared.info("transcript.submitted")
+                }
             case .copy(let reason):
                 if reason == .accessibilityMissing, !self.hasRequestedAccessibility {
                     self.hasRequestedAccessibility = true
@@ -4207,6 +4405,111 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DotMotion.reducesMotionOverride = config.reduceMotion ? true : nil
     }
 
+    /// Right Command toggles a take and Right Option records while held
+    /// (macOS key codes 54 and 61). These replace the shortcut that records.
+    /// Phase 4's config file will make them settable.
+    static let modifierToggleKeyCode: Int64? = 54
+    static let modifierHoldKeyCode: Int64? = 61
+
+    /// Whether the lone modifier keys own recording, in place of the shortcut.
+    private var modifierKeysRecord: Bool {
+        Self.modifierToggleKeyCode != nil || Self.modifierHoldKeyCode != nil
+    }
+
+    /// Turns Launch at Login on the first time this build runs. It happens
+    /// once: switching it off in Settings afterwards stays off.
+    private static func enableLaunchAtLoginOnce() {
+        let key = "dot.launchAtLoginDefaulted"
+        guard NSClassFromString("XCTestCase") == nil,
+              !UserDefaults.standard.bool(forKey: key) else { return }
+        do {
+            try LaunchAtLogin.set(true)
+            UserDefaults.standard.set(true, forKey: key)
+            Log.shared.info("login.enabled", ["enabled": .bool(LaunchAtLogin.isEnabled)])
+        } catch {
+            Log.shared.warn("login.enable.failed", ["error": .string(error.localizedDescription)])
+        }
+    }
+
+    private func applyModifierTrigger() {
+        guard Self.claimsGlobalInput() else { return }
+        modifierTrigger.start(
+            toggleKeyCode: Self.modifierToggleKeyCode,
+            holdKeyCode: Self.modifierHoldKeyCode
+        )
+    }
+
+    /// Watches the record shortcut's key, unless the modifier keys replaced
+    /// it: a watcher on a shortcut nobody registered would read every hold of
+    /// that key as blocked by secure input.
+    private func watchRecordKey() {
+        if modifierKeysRecord {
+            keyWatcher.stop()
+        } else {
+            keyWatcher.watch(keyCode: config.hotkey.keyCode)
+        }
+    }
+
+    /// A macro pad button.
+    ///
+    /// - F18 dictates: into Claude's own dictation when Claude is in front and
+    ///   Dot is not already recording, otherwise Dot's. It stops without
+    ///   sending.
+    /// - F19 and F20 jump to the previous and next Claude Code session,
+    ///   opening Claude if needed. Mid-take, either one is "stop, paste and
+    ///   press Return" instead.
+    private func padKey(_ code: Int64) {
+        Log.shared.info("pad.pressed", ["key": .string(String(code))])
+        switch code {
+        case 79:
+            if state == .idle, ClaudeDesktop.isFrontmost {
+                ClaudeDesktop.toggleDictation()
+                claudeDictating.toggle()
+                if claudeDictating {
+                    ClaudeDesktop.prepareAccessibility()
+                    media.pauseIfPlaying()
+                } else {
+                    media.resume()
+                }
+            } else {
+                recordPressed(from: .toggleKey)
+            }
+        case 80, 90:
+            if claudeDictating, state == .idle, ClaudeDesktop.isFrontmost {
+                // Claude's own dictation: stop it, wait for the words, send.
+                claudeDictating = false
+                Task { @MainActor [weak self] in
+                    await ClaudeDesktop.stopDictationAndSend()
+                    self?.media.resume()
+                }
+            } else if state == .starting || state == .recording {
+                submitAfterPaste = state == .recording
+                Log.shared.info("pad.submit", ["armed": .bool(submitAfterPaste)])
+                stopRecording()
+            } else {
+                ClaudeDesktop.jumpSession(forward: code == 90)
+            }
+        default:
+            break
+        }
+    }
+
+    private func modifierGesture(_ gesture: ModifierKeyGestures.Output) {
+        switch gesture {
+        case .toggle:
+            recordPressed(from: .toggleKey)
+        case .holdStart:
+            recordPressed(from: .holdKey)
+        case .holdEnd:
+            recordReleased(from: .holdKey)
+        case .holdCancel:
+            // A tap, or the start of a shortcut: drop the take it opened.
+            guard takeTrigger == .holdKey, state == .starting || state == .recording else { return }
+            Log.shared.info("modifier.hold.cancelled")
+            cancelRecording()
+        }
+    }
+
     private func applyMouseTrigger() {
         // A tap that cannot be built yet (no Accessibility) retries on its own.
         appliedMouseButton = config.mouseTriggerButton
@@ -4258,13 +4561,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Log.shared.error("hotkey.install.failed")
             return
         }
-        if manager.register(config.hotkey, identifier: GlobalHotkeyManager.recordIdentifier) {
+        if modifierKeysRecord {
+            Log.shared.info("hotkey.record.replaced", ["by": .string("modifier keys")])
+        } else if manager.register(config.hotkey, identifier: GlobalHotkeyManager.recordIdentifier) {
             Log.shared.info("hotkey.registered", ["hotkey": .string(config.hotkey.label), "role": .string("record")])
         } else {
             Log.shared.error("hotkey.register.failed", ["hotkey": .string(config.hotkey.label)])
             hud.showMessage(text: "macOS refused \(config.hotkey.label). Another app owns it.", action: nil)
         }
-        if manager.registerAlias(config.hotkey, identifier: GlobalHotkeyManager.aliasIdentifier) {
+        if !modifierKeysRecord, manager.registerAlias(config.hotkey, identifier: GlobalHotkeyManager.aliasIdentifier) {
             Log.shared.info("hotkey.alias.registered", ["hotkey": .string(config.hotkey.label)])
         }
         if manager.register(config.pasteHotkey, identifier: GlobalHotkeyManager.pasteIdentifier) {
@@ -4284,7 +4589,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // release of hold mode — and the secure-input report — would keep
         // reading the combination the person no longer uses.
         if state != .recording {
-            keyWatcher.watch(keyCode: config.hotkey.keyCode)
+            watchRecordKey()
         }
         refreshMenu()
     }

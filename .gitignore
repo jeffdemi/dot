@@ -22,3 +22,5 @@ __pycache__/
 # redistributed, so the binary is fetched by scripts/fetch-fonts.sh and never
 # committed. Resources/Fonts/README.md carries the provenance and the terms.
 Resources/Fonts/*.ttf
+# Local reference checkouts of other dictation apps (read-only study material).
+reference/
