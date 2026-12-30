@@ -181,14 +181,6 @@ final class DotPageScrollView: NSScrollView {
         }
     }
 
-    override var documentView: NSView? {
-        didSet {
-            guard observedDocument !== documentView else { return }
-            observeDocument(documentView)
-            updateScrollMetrics()
-        }
-    }
-
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         if newWindow == nil {
             finishLiveScrollIfNeeded()
@@ -201,7 +193,16 @@ final class DotPageScrollView: NSScrollView {
         updateScrollMetrics()
     }
 
+    /// Reads the page's size and position, and follows a document that was
+    /// replaced since the last pass.
+    ///
+    /// `documentView` must not be overridden to notice the change: AppKit reads
+    /// it off the main thread as a scroll gesture begins, and an override in
+    /// this main-actor class traps there.
     func updateScrollMetrics() {
+        if observedDocument !== documentView {
+            observeDocument(documentView)
+        }
         let docH = documentView?.frame.height ?? 0
         let clipH = contentView.bounds.height
         if verticalScrollElasticity != .none {
@@ -440,6 +441,7 @@ class DotPageScrollHostView: NSView {
         addSubview(bottomFadeView)
 
         scrollView.documentView = documentView
+        scrollView.updateScrollMetrics()
         scrollView.onMetricsChange = { [weak bottomFadeView] _, _, remaining in
             bottomFadeView?.setRemaining(remaining)
         }
