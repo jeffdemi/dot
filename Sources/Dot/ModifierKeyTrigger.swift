@@ -76,7 +76,7 @@ final class ModifierKeyTrigger {
             place: .headInsertEventTap,
             options: .defaultTap,
             eventsOfInterest: mask,
-            callback: { _, type, event, userInfo in
+            callback: { @Sendable _, type, event, userInfo in
                 guard let userInfo else { return Unmanaged.passUnretained(event) }
                 let consumed = Unmanaged<ModifierTapContext>.fromOpaque(userInfo)
                     .takeUnretainedValue()
