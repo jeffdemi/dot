@@ -191,7 +191,7 @@ private struct RecordingRow: View {
     }
 }
 
-private struct TourKeys: View {
+struct TourKeys: View {
     let shortcut: String
     let pressed: Bool
 
@@ -208,7 +208,12 @@ private struct TourKeys: View {
         .animation(.spring(response: 0.28, dampingFraction: 0.72), value: pressed)
     }
 
-    private var symbols: [String] {
+    private var symbols: [String] { Self.symbols(for: shortcut) }
+
+    /// The keycaps a shortcut is drawn as: one per symbol, or a single one for
+    /// a key named in words, such as "Right ⌘".
+    static func symbols(for shortcut: String) -> [String] {
+        if shortcut.contains(where: \.isLowercase) { return [shortcut] }
         let parts = shortcut.filter { !$0.isWhitespace && $0 != "+" && $0 != "\u{200A}" && $0 != "\u{200B}" }
             .map(String.init)
         return parts.isEmpty ? ["⌥", "⌘", "D"] : parts
@@ -220,11 +225,14 @@ private struct TourKeycap: View {
     let index: Int
     let pressed: Bool
 
+    /// A key named in words needs a wider cap than a single symbol.
+    private var width: CGFloat { symbol.count > 3 ? 92 : 44 }
+
     var body: some View {
         ZStack {
             RoundedRectangle(cornerRadius: 9, style: .continuous)
                 .fill(Color.black.opacity(0.18))
-                .frame(width: 44, height: 44)
+                .frame(width: width, height: 44)
                 .offset(y: 2.5)
 
             RoundedRectangle(cornerRadius: 9, style: .continuous)
@@ -242,16 +250,16 @@ private struct TourKeycap: View {
                     x: 0,
                     y: pressed ? 0.5 : 2
                 )
-                .frame(width: 44, height: 44)
+                .frame(width: width, height: 44)
                 .offset(y: pressed ? 2.0 : 0)
 
             Text(symbol)
                 .font(DotType.font(15, .bold))
                 .foregroundStyle(pressed ? DotTheme.amber : DotTheme.ink)
-                .frame(width: 44, height: 44, alignment: .center)
+                .frame(width: width, height: 44, alignment: .center)
                 .offset(y: pressed ? 2.0 : 0)
         }
-        .frame(width: 44, height: 47, alignment: .center)
+        .frame(width: width, height: 47, alignment: .center)
         .animation(
             .spring(response: 0.22, dampingFraction: 0.60).delay(Double(index) * 0.025),
             value: pressed

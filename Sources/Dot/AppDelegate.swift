@@ -4067,8 +4067,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             providerReady: selectedProviderIsReady,
             microphoneStatus: Self.describe(AVCaptureDevice.authorizationStatus(for: .audio)),
             accessibilityGranted: Paste.accessibilityGranted,
-            shortcutLabel: config.hotkey.keycapLabel,
-            recordingMode: config.recordingMode,
+            // The tour teaches the key that records. The toggle key starts and
+            // stops with a tap whatever mode the replaced shortcut is in.
+            shortcutLabel: Self.modifierToggleKeyLabel ?? config.hotkey.keycapLabel,
+            recordingMode: Self.modifierToggleKeyLabel == nil ? config.recordingMode : .toggle,
             onEnableMicrophone: { [weak self] in
                 guard let self else { return "unknown" }
                 return await self.requestMicrophoneAccess()
@@ -4410,6 +4412,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Phase 4's config file will make them settable.
     static let modifierToggleKeyCode: Int64? = 54
     static let modifierHoldKeyCode: Int64? = 61
+
+    /// What the welcome calls the toggle key, or `nil` without one.
+    static var modifierToggleKeyLabel: String? {
+        switch modifierToggleKeyCode {
+        case 54: "Right ⌘"
+        case 61: "Right ⌥"
+        default: nil
+        }
+    }
 
     /// Whether the lone modifier keys own recording, in place of the shortcut.
     private var modifierKeysRecord: Bool {

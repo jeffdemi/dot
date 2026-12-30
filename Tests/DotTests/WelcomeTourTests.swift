@@ -126,6 +126,12 @@ final class WelcomeTourTests: XCTestCase {
         XCTAssertTrue(TourStep.hold.title(shortcut: rebound, mode: .toggle).contains(rebound))
     }
 
+    /// A key named in words is one key, not one keycap per letter.
+    func testAKeyNamedInWordsIsDrawnAsOneKeycap() {
+        XCTAssertEqual(TourKeys.symbols(for: "Right ⌘"), ["Right ⌘"])
+        XCTAssertEqual(TourKeys.symbols(for: "⌥⌘D"), ["⌥", "⌘", "D"])
+    }
+
     /// The tour teaches the interaction the person chose.
     ///
     /// The middle step is where a recording ends, so it may not describe the
